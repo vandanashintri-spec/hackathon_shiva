@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/config/env.ts","./src/config/firebase.ts","./src/data/apiclient.ts","./src/data/inspectiondemodata.ts","./src/data/operationaldata.ts","./src/data/supabaseclient.ts","./src/data/supabasedata.ts","./src/data/supabasedatabase.types.ts"],"version":"5.9.3"}
