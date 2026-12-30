@@ -19,6 +19,8 @@ class CheckpostRead(BaseModel):
     station: str | None = None
     district: str | None = None
     status: Literal["Active", "Inactive"]
+    lat: float | None = None
+    lng: float | None = None
 
 
 class InspectionPersonInput(APIModel):
@@ -194,6 +196,40 @@ class DocumentReviewResponse(BaseModel):
     )
 
 
+class VehicleInspectionRecord(APIModel):
+    inspection_id: UUID
+    reference_number: str
+    status: str
+    inspection_date: datetime | None
+    checkpost_name: str
+    checkpost_code: str
+    checkpost_district: str | None
+    officer_name: str
+    officer_badge_reference: str | None
+    inspection_result: str | None
+    officer_remarks: str | None
+    suspicious_classification: str | None
+    reinspection_instructions: str | None
+    submission_status: str
+    created_at: datetime | None
+    vehicle_make: str | None
+    vehicle_model: str | None
+    vehicle_category: str | None
+    location_source: str | None
+
+
+class VehicleInspectionHistory(APIModel):
+    registration_number: str
+    vehicle_make: str | None = None
+    vehicle_model: str | None = None
+    vehicle_category: str | None = None
+    total_inspections: int = 0
+    unique_checkposts: int = 0
+    most_recent_inspection_date: datetime | None = None
+    latest_inspection_result: str | None = None
+    records: list[VehicleInspectionRecord] = []
+
+
 class EvidenceCreated(BaseModel):
     id: UUID
     evidence_reference: str
@@ -203,4 +239,79 @@ class EvidenceCreated(BaseModel):
     file_size_bytes: int
     sha256_hash: str
     chain_status: Literal["captured"]
+    created_at: datetime
+
+
+# Statement schemas
+class StatementCreate(APIModel):
+    case_id: UUID
+    suspect_name: str = Field(min_length=1, max_length=200)
+    statement_kn: str = Field(min_length=1, max_length=5000)
+    translation_en: str | None = Field(default=None, max_length=2000)
+    audio_path: str | None = None
+    audio_hash: str | None = None
+    status: Literal["DRAFT", "APPROVED"] = "DRAFT"
+    recorded_by: str  # officer_id or profile_id
+
+
+class StatementRead(APIModel):
+    id: int
+    case_id: UUID
+    evidence_id: UUID | None
+    suspect_name: str
+    statement_kn: str
+    translation_en: str | None
+    audio_path: str | None
+    audio_hash: str | None
+    status: Literal["DRAFT", "APPROVED"]
+    recorded_by: str
+    created_at: datetime
+    approved_at: datetime | None
+
+
+class StatementUpdate(APIModel):
+    suspect_name: str | None = Field(default=None, max_length=200)
+    statement_kn: str | None = Field(default=None, max_length=5000)
+    translation_en: str | None = Field(default=None, max_length=2000)
+    audio_path: str | None = None
+    audio_hash: str | None = None
+    status: Literal["DRAFT", "APPROVED"] | None = None
+
+
+class ReportCreate(APIModel):
+    case_id: UUID
+    statement_id: int
+    template_name: str = Field(default="SUSPECT_STATEMENT_REPORT", max_length=100)
+    report_data: str = Field(min_length=1, max_length=10000)
+    status: Literal["DRAFT", "APPROVED"] = "DRAFT"
+    prepared_by: str
+
+
+class ReportRead(APIModel):
+    id: int
+    statement_id: int
+    case_id: UUID
+    template_name: str
+    report_data: str
+    report_hash: str | None
+    status: Literal["DRAFT", "APPROVED"]
+    prepared_by: str
+    approved_by: str | None
+    created_at: datetime
+    approved_at: datetime | None
+
+
+class ReportUpdate(APIModel):
+    report_data: str | None = Field(default=None, max_length=10000)
+    status: Literal["DRAFT", "APPROVED"] | None = None
+    approved_by: str | None = None
+
+
+class AuditLogRead(APIModel):
+    id: int
+    entity_type: str
+    entity_id: int
+    action: str
+    performed_by: str
+    details: str | None
     created_at: datetime

@@ -1,10 +1,26 @@
+import { DuplicateInspectionAlert } from './DuplicateInspectionAlert';
+import { DashboardQuickActions, RecentInspectionPanel } from './DashboardTools';
+import { EmergencyNotice } from './EmergencyNotice';
+import { DemoMonitoringSummary } from './DemoMonitoring';
+import { LiveMonitoring } from './LiveMonitoring';
+import { CashGoodsModule } from './CashGoodsModule';
+import { PeopleDirectory } from './PeopleDirectory';
+import { PlateScanner } from './PlateScanner';
+import { GisDashboard } from './GisDashboard';
+import { DemoSimulator } from './DemoSimulator';
+import { CheckPostManagement } from './CheckPostManagement';
+import { DashboardReports } from './DashboardReports';
+import { PhotoReviewScreen } from './PhotoReviewScreen';
+
+import { InspectionVoiceAssistant, type VoiceValues } from './InspectionVoiceAssistant';
+import { InspectionReportPanel } from './InspectionReportPanel';
+import { EvidenceLocationMap, type EvidenceCoordinates } from './EvidenceLocationMap';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { demoInspections } from './data/inspectionDemoData';
-import { clientEnv, isSupabaseConfigured } from './config/env';
-import { firebaseApp } from './config/firebase';
+import { isSupabaseConfigured } from './config/env';
 import { supabase } from './data/supabaseClient';
 import {
   loadProfileAndRoles,
@@ -13,14 +29,15 @@ import {
 } from './data/supabaseData';
 import {
   createInspection,
-  checkAPIHealth,
+  savePhotoReview,
   getCheckposts,
   getInspection,
   listEmergencyAlerts,
   listIncidents,
   listInspections,
+  getInspectionSummary,
+  type InspectionSummary,
   reportIncident,
-  reviewDocument,
   updateEmergencyAlertStatus,
   uploadEvidence,
   type APICheckpost,
@@ -28,9 +45,7 @@ import {
   type APIIncident,
   type APIIncidentCreate,
   type APIInspection,
-  type AIDocumentReview,
   type APIEvidence,
-  type APIHealth,
 } from './data/apiClient';
 import {
   demoCheckposts as checkposts,
@@ -41,8 +56,8 @@ import {
 
 const screens = [
   'Login / Sign In','Dashboard','GIS Map Dashboard','Check Post Management','Vehicle Inspection',
-  'Driver & Passenger Details','Document Verification','Cash & Goods Inspection','Evidence Capture',
-  'Evidence Repository','Violation Management','Incident Management','Live Monitoring',
+  'Driver & Passenger Details','Cash & Goods Inspection','Evidence Capture','Photo Review',
+  'Violation Management','Incident Management','Live Monitoring',
   'Alerts & Notifications','Reports & Analytics','Administration',
 ] as const;
 type Screen = typeof screens[number];
@@ -60,10 +75,9 @@ const navIcons: Record<Screen,string> = {
   'Check Post Management':'⚑',
   'Vehicle Inspection':'▣',
   'Driver & Passenger Details':'♙',
-  'Document Verification':'▤',
   'Cash & Goods Inspection':'₹',
   'Evidence Capture':'◉',
-  'Evidence Repository':'▧',
+  'Photo Review':'▣',
   'Violation Management':'△',
   'Incident Management':'!',
   'Live Monitoring':'▶',
@@ -84,12 +98,12 @@ function Metric({label,value,note,tone='navy'}:{label:string;value:string|number
   return <article className={`metric ${tone}`}><span>{label}</span><strong>{value}</strong><small>{note}</small></article>;
 }
 
-function Login({onLogin,error,loading,configured,apiReachability,onRetryAPI}:{onLogin:(email:string,password:string)=>Promise<void>;error:string|null;loading:boolean;configured:boolean;apiReachability:APIReachability;onRetryAPI:()=>void}) {
+function Login({onLogin,error,loading,configured,onDemo}:{onLogin:(email:string,password:string)=>Promise<void>;error:string|null;loading:boolean;configured:boolean;onDemo:()=>void}) {
   const [email,setEmail]=useState('');
   const [password,setPassword]=useState('');
   return <main className="login-page">
     <section className="login-welcome">
-      <img className="login-brand-logo" src="/checksetu-logo.png" alt="CheckSetu logo"/>
+      <img className="login-brand-logo" src="/checksetu-logo.png" alt="Karnataka Police emblem"/>
       <p>Shivamogga Police</p>
       <h1>Election Inspection</h1>
       <span>Digital Election Check Post &amp;<br/>Vehicle Inspection System</span>
@@ -99,38 +113,51 @@ function Login({onLogin,error,loading,configured,apiReachability,onRetryAPI}:{on
       <form className="login-card" onSubmit={e=>{e.preventDefault();void onLogin(email,password);}}>
         <p className="form-kicker">AUTHORIZED PERSONNEL</p>
         <h2>Sign in to your account</h2>
-        <div className={`data-connection ${apiReachability.state==='unreachable'||apiReachability.state==='unconfigured'||(apiReachability.state==='reachable'&&!apiReachability.health.configuration.supabase)?'error':'info'}`} role="status" aria-live="polite">
-          {fastAPIStatusMessage(apiReachability)}
-          {apiReachability.state!=='checking'&&<button className="btn ghost" type="button" onClick={onRetryAPI}>Check FastAPI</button>}
-        </div>
         {!configured&&<div className="data-connection error" role="alert">Local Supabase credentials are missing. Add the local URL and publishable key to apps/web/.env.development.local, then restart Vite.</div>}
         {error&&<div className="data-connection error" role="alert">{error}</div>}
         <label>Email address<input required type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)}/></label>
         <label>Password<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}/></label>
         <button className="btn primary full" type="submit" disabled={!configured||loading}>{loading?'Signing in…':'Sign in securely'}</button>
-        <p className="demo-note">Local Supabase account required · no default credentials</p>
+        <button type="button" className="btn secondary full" onClick={onDemo}>Open demo preview</button>
+        <p className="demo-note">Demo preview uses fictional data.</p>
       </form>
     </section>
   </main>;
 }
 
-function Dashboard({checkposts}:{checkposts:CheckpostRecord[]}) {
+function Dashboard({checkposts,onMonitoring,onNavigate}:{checkposts:CheckpostRecord[];onMonitoring:()=>void;onNavigate:(page:'Vehicle Inspection'|'Evidence Capture'|'Cash & Goods Inspection')=>void}) {
   const [inspections,setInspections]=useState<APIInspection[]>([]);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState<string|null>(null);
+  const [summary,setSummary]=useState<InspectionSummary|null>(null);
+  const [summaryError,setSummaryError]=useState('');
   const [detail,setDetail]=useState<APIInspection|null>(null);
   const [detailLoading,setDetailLoading]=useState(false);
   const [detailError,setDetailError]=useState<string|null>(null);
   const incidents=demoInspections.reduce((n,i)=>n+i.incidents.length,0);
   useEffect(()=>{
     let cancelled=false;
-    setLoading(true);
-    setError(null);
-    void listInspections()
-      .then(records=>{if(!cancelled)setInspections(records);})
-      .catch(reason=>{if(!cancelled)setError(errorMessage(reason,'Could not load inspections from FastAPI.'));})
-      .finally(()=>{if(!cancelled)setLoading(false);});
-    return ()=>{cancelled=true;};
+    let running=false;
+    const refresh=async()=>{
+      if(running)return;
+      running=true;
+      const [records,totals]=await Promise.allSettled([listInspections(),getInspectionSummary()]);
+      if(!cancelled){
+        if(records.status==='fulfilled'){setInspections(records.value);setError(null);}
+        else setError(errorMessage(records.reason,'Could not load inspections from FastAPI.'));
+        if(totals.status==='fulfilled'){setSummary(totals.value);setSummaryError('');}
+        else {setSummary(null);setSummaryError(errorMessage(totals.reason,'Could not load inspection totals.'));}
+        setLoading(false);
+      }
+      running=false;
+    };
+    void refresh();
+    const timer=window.setInterval(()=>void refresh(),15000);
+    const onFocus=()=>void refresh();
+    window.addEventListener('focus',onFocus);
+    window.addEventListener('checksetu-inspection-saved',onFocus);
+    return ()=>{cancelled=true;window.clearInterval(timer);window.removeEventListener('focus',onFocus);
+      window.removeEventListener('checksetu-inspection-saved',onFocus);};
   },[]);
   const openInspection=async(inspectionId:string)=>{
     setDetail(null);
@@ -146,10 +173,12 @@ function Dashboard({checkposts}:{checkposts:CheckpostRecord[]}) {
   };
   return <>
     <PageHeader title="Main Dashboard" subtitle="Inspection records are loaded through the authenticated local API; other dashboard tiles remain demo data"/>
+    <DashboardQuickActions onNavigate={onNavigate}/><DashboardReports/><DemoMonitoringSummary onOpen={onMonitoring}/>
+    {summaryError&&<p role="alert">{summaryError}</p>}
     <section className="metric-grid">
       <Metric label="Active Check Posts" value={checkposts.filter(c=>c.status==='Active').length} note="Synthetic demo count" tone="blue"/>
-      <Metric label="Vehicle Inspections" value={loading?'…':error?'—':inspections.length} note="Authenticated API · RLS scoped" tone="navy"/>
-      <Metric label="Under Review" value={loading?'…':error?'—':inspections.filter(i=>i.status==='under_review'||i.status==='referred').length} note="Authenticated API · RLS scoped" tone="gold"/>
+      <Metric label="Vehicle Inspections" value={loading?'…':summary?summary.total:'—'} note="Saved inspections · refreshes every 15 seconds" tone="navy"/>
+      <Metric label="Under Review" value={loading?'…':summary?summary.under_review+summary.referred:'—'} note="Authenticated API · RLS scoped" tone="gold"/>
       <Metric label="Alerts & Incidents" value={incidents+1} note="Synthetic demo count" tone="red"/>
     </section>
     <section className="dashboard-grid">
@@ -167,82 +196,13 @@ function Dashboard({checkposts}:{checkposts:CheckpostRecord[]}) {
           ['action_required','Incident follow-up opened','INC-SYN-2026-101','1 hr'],
         ].map(([tone,title,ref,time])=><div className="activity-row" key={ref}><span className={`activity-icon ${tone}`}/><div><strong>{title}</strong><small>{ref}</small></div><time>{time}</time></div>)}
       </article>
-      <article className="panel recent-panel">
-        <div className="panel-head"><div><h2>Recent inspections</h2><span>Local database via FastAPI · RLS scoped</span></div></div>
-        {error?<div className="data-connection error" role="alert">{error}</div>
-          :loading?<div className="empty-state">Loading authenticated inspection records…</div>
-          :inspections.length===0?<div className="empty-state">No inspections are visible to this account.</div>
-          :<div className="table-wrap"><table><thead><tr><th>Reference</th><th>Vehicle</th><th>Check Post</th><th>Officer</th><th>Status</th><th/></tr></thead>
-            <tbody>{inspections.map(i=><tr key={i.id}><td className="strong">{i.reference_number}</td><td>{i.vehicle?.registration_number||'Restricted by RLS'}</td><td>{i.checkpost?.name||'Restricted by RLS'}</td><td>{i.officer?.display_name||'Restricted by RLS'}</td><td><Badge tone={i.status==='completed'?'green':i.status==='under_review'||i.status==='referred'?'gold':'blue'}>{i.status.replace('_',' ')}</Badge></td><td><button className="btn ghost" type="button" onClick={()=>void openInspection(i.id)}>View</button></td></tr>)}</tbody>
-          </table></div>}
-      </article>
+      <RecentInspectionPanel inspections={inspections} loading={loading} error={error} onView={id=>void openInspection(id)}/>
       <article className="panel status-panel">
         <div className="panel-head"><div><h2>Check post status</h2><span>Current synthetic positions</span></div><Badge tone="gold">Demo data</Badge></div>
         {checkposts.map(c=><div className="check-status" key={c.id}><i className={c.status==='Active'?'active':'monitoring'}/><div><strong>{c.name}</strong><small>{c.officer}</small></div><Badge tone={c.status==='Active'?'green':'gold'}>{c.status}</Badge></div>)}
       </article>
     </section>
     {(detailLoading||detailError||detail)&&<div className="modal-backdrop" onMouseDown={()=>{if(!detailLoading)setDetail(null);}}><section className="modal small-modal" onMouseDown={event=>event.stopPropagation()}><div className="modal-head"><h2>Inspection detail</h2><button className="icon-button" disabled={detailLoading} onClick={()=>setDetail(null)}>×</button></div>{detailLoading?<div className="empty-state">Loading inspection details…</div>:detailError?<div className="data-connection error" role="alert">{detailError}</div>:detail&&<><strong>{detail.reference_number}</strong><dl className="detail-grid"><div><dt>Status</dt><dd>{detail.status}</dd></div><div><dt>Vehicle</dt><dd>{detail.vehicle?.registration_number||'Restricted by RLS'}</dd></div><div><dt>Checkpost</dt><dd>{detail.checkpost?.name||'Restricted by RLS'}</dd></div><div><dt>Started</dt><dd>{detail.inspection_started_at?shortDate(detail.inspection_started_at):'Not recorded'}</dd></div></dl></>}</section></div>}
-  </>;
-}
-
-function GisMap({checkposts}:{checkposts:CheckpostRecord[]}) {
-  const [filter,setFilter]=useState('All');
-  const [emergencyAlerts,setEmergencyAlerts]=useState<APIEmergencyAlert[]>([]);
-  const filtered=checkposts.filter(c=>filter==='All'||c.status===filter);
-  useEffect(()=>{
-    let active=true;
-    const refresh=async()=>{try{const alerts=await listEmergencyAlerts();if(active)setEmergencyAlerts(alerts.filter(alert=>alert.status!=='resolved'));}catch{if(active)setEmergencyAlerts([]);}};
-    void refresh();const timer=window.setInterval(()=>void refresh(),10000);
-    return ()=>{active=false;window.clearInterval(timer);};
-  },[]);
-  return <>
-    <PageHeader title="GIS Map Dashboard" subtitle="Synthetic checkpost positions · authenticated, RLS-scoped SOS markers refresh every 10 seconds"/>
-    <section className="map-layout">
-      <article className="panel map-list">
-        <div className="panel-head"><div><h2>Check Posts</h2><span>{filtered.length} locations</span></div></div>
-        <label className="compact-search"><input placeholder="Search check post"/><b>⌕</b></label>
-        <div className="segmented"><button className={filter==='All'?'active':''} onClick={()=>setFilter('All')}>All</button><button className={filter==='Active'?'active':''} onClick={()=>setFilter('Active')}>Active</button><button className={filter==='Monitoring'?'active':''} onClick={()=>setFilter('Monitoring')}>Monitoring</button></div>
-        {filtered.map(c=><button className="map-location" key={c.id}><i className={c.status==='Active'?'active':'monitoring'}/><div><strong>{c.name}</strong><small>{c.code} · {c.station}</small></div><Badge tone={c.status==='Active'?'green':'gold'}>{c.status}</Badge></button>)}
-      </article>
-      <article className="map-panel">
-        <MapContainer center={[13.936,75.586]} zoom={11} className="leaflet-map" scrollWheelZoom>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>
-          {filtered.map(c=>c.lat===undefined||c.lng===undefined?null:<Marker key={c.id} position={[c.lat,c.lng]} icon={markerIcon}><Popup><strong>{c.name}</strong><br/>{c.code}<br/>Officer: {c.officer}<br/>Status: {c.status}</Popup></Marker>)}
-          {emergencyAlerts.map(alert=><Marker key={`sos-${alert.id}`} position={[alert.latitude,alert.longitude]} icon={emergencyMarkerIcon} zIndexOffset={1000}><Popup><strong>EMERGENCY – OFFICER ASSISTANCE REQUIRED</strong><br/>{alert.reference_number}<br/>Officer: {alert.officer?.display_name||'Authorized officer'}<br/>Checkpost: {alert.checkpost?.name||'Assigned checkpost'}<br/>Station: {alert.station?.name||'Assigned station'}<br/>Status: {alert.status.replace(/_/g,' ')}<br/>{shortDate(alert.created_at)}</Popup></Marker>)}
-        </MapContainer>
-        <div className="map-legend"><strong>Legend</strong><span><i className="active"/>Active</span><span><i className="monitoring"/>Monitoring</span></div>
-      </article>
-    </section>
-  </>;
-}
-
-function CheckPostManagement() {
-  const [search,setSearch]=useState('');
-  const [records,setRecords]=useState<CheckpostRecord[]>([]);
-  const [loading,setLoading]=useState(true);
-  const [error,setError]=useState<string|null>(null);
-  const [reload,setReload]=useState(0);
-  useEffect(()=>{
-    let cancelled=false;
-    setLoading(true);
-    setError(null);
-    void getCheckposts()
-      .then(data=>{if(!cancelled)setRecords(data.map(checkpost=>({...checkpost,station:checkpost.station??'Unavailable',district:checkpost.district??'Unavailable',officer:'Not loaded'})));})
-      .catch(reason=>{if(!cancelled)setError(errorMessage(reason,'Unexpected error loading checkposts.'));})
-      .finally(()=>{if(!cancelled)setLoading(false);});
-    return ()=>{cancelled=true;};
-  },[reload]);
-  const rows=records.filter(c=>`${c.name} ${c.code} ${c.station} ${c.district}`.toLowerCase().includes(search.toLowerCase()));
-  return <>
-    <PageHeader title="Check Post Management" subtitle="Authenticated FastAPI read · Supabase RLS scoped · read-only"/>
-    <article className="panel">
-      <div className="toolbar"><label className="compact-search wide"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search name, reference or station"/><b>⌕</b></label><span>{loading?'Loading…':`${rows.length} records`}</span><button className="btn secondary" type="button" disabled={loading} onClick={()=>setReload(value=>value+1)}>Refresh</button></div>
-      {error?<div className="data-connection error" role="alert"><strong>Could not load checkposts.</strong> {error} <button className="btn ghost" type="button" onClick={()=>setReload(value=>value+1)}>Retry</button></div>
-        :loading?<div className="empty-state">Loading local checkpost records…</div>
-        :rows.length===0?<div className="empty-state">{records.length===0?'No checkposts are visible to this account.':'No checkposts match this search.'}</div>
-        :<div className="table-wrap"><table><thead><tr><th>Reference</th><th>Check Post</th><th>Police Station</th><th>District</th><th>Status</th></tr></thead>
-        <tbody>{rows.map(c=><tr key={c.id}><td className="strong">{c.code}</td><td><strong>{c.name}</strong></td><td>{c.station}</td><td>{c.district}</td><td><Badge tone={c.status==='Active'?'green':'gold'}>{c.status}</Badge></td></tr>)}</tbody></table></div>}
-    </article>
   </>;
 }
 
@@ -294,9 +254,10 @@ const newInspectionDocument=():InspectionDocumentDraft=>({subject_type:'vehicle'
 const newCashFinding=():InspectionCashDraft=>({currency_code:'INR',estimated_amount:'',cash_source_description:'',quantity_reference:'',notes:''});
 const newGoodsFinding=():InspectionGoodsDraft=>({category:'',description:'',quantity:'',unit:'',estimated_value:'',currency_code:'INR',origin_reference:'',destination_reference:'',custody_reference:'',seal_reference:''});
 
-function VehicleInspection({roleCodes}:{roleCodes:string[]}) {
+function VehicleInspection({roleCodes,peopleMode=false,onContinue}:{roleCodes:string[];peopleMode?:boolean;onContinue?:()=>void}) {
   const canCreate=roleCodes.includes('field_officer');
-  const [step,setStep]=useState(1);
+  const [step,setStep]=useState(peopleMode?2:1);
+  useEffect(()=>{if(peopleMode)setStep(2);},[peopleMode]);
   const [form,setForm]=useState<VehicleDraft>(emptyVehicleDraft);
   const [persons,setPersons]=useState<InspectionPersonDraft[]>([newInspectionPerson('driver')]);
   const [documents,setDocuments]=useState<InspectionDocumentDraft[]>([newInspectionDocument()]);
@@ -309,8 +270,74 @@ function VehicleInspection({roleCodes}:{roleCodes:string[]}) {
   const [saving,setSaving]=useState(false);
   const [saveError,setSaveError]=useState<string|null>(null);
   const [created,setCreated]=useState<CreatedVehicleInspection|null>(null);
+  const [savePopup,setSavePopup]=useState<{title:string;message:string}|null>(null);
+  useEffect(()=>{
+    if(!savePopup)return;
+    const close=(event:KeyboardEvent)=>{if(event.key==='Escape')setSavePopup(null);};
+    window.addEventListener('keydown',close);
+    return ()=>window.removeEventListener('keydown',close);
+  },[savePopup]);
+
+  useEffect(()=>{
+    if(saveError)setSavePopup({title:'Inspection not saved',message:saveError});
+  },[saveError]);
+
   const steps=['Vehicle','Driver / Passenger','Documents','Findings','Review'];
   const selectedCheckpost=checkposts.find(checkpost=>checkpost.id===form.checkpostId);
+  const voicePrevious=useRef<VoiceValues>({});
+  const applyVoice=(values:VoiceValues)=>{
+    if(created||saving)return;
+    const previous={...voicePrevious.current};
+    const fields = {
+      registration:'registrationNumber', category:'vehicleCategory', make:'make',
+      model:'model', year:'modelYear', color:'color',
+    } as const;
+    setForm(current=>{
+      const next={...current};
+      for(const [voiceKey,field] of Object.entries(fields) as [keyof typeof fields,typeof fields[keyof typeof fields]][]){
+        const value=values[voiceKey];
+        if(value&&(!current[field]||current[field]===previous[voiceKey])){
+          next[field]=field==='registrationNumber'?value.toUpperCase():value;
+        }
+      }
+      if(values.checkpost){
+        const matches=checkposts.filter(p=>p.name.toLowerCase()===values.checkpost!.toLowerCase()||p.code.toLowerCase()===values.checkpost!.toLowerCase());
+        if(matches.length===1&&(!current.checkpostId||current.checkpostId===previous.checkpost)){
+          next.checkpostId=matches[0].id;
+        }
+      }
+      return next;
+    });
+    if(values.driver||values.passenger){
+      setPersons(current=>{
+        const next=current.map(p=>({...p}));
+        for(const kind of ['driver','passenger'] as const){
+          const value=values[kind];
+          if(!value)continue;
+          let index=next.findIndex(p=>p.person_type===kind&&(!p.display_name||p.display_name===previous[kind]));
+          if(index<0&&kind==='passenger'&&!previous[kind]){next.push(newInspectionPerson(kind));index=next.length-1;}
+          if(index>=0)next[index].display_name=value;
+        }
+        return next;
+      });
+    }
+    if(values.documentType||values.documentNumber||values.documentStatus){
+      setDocuments(current=>{
+        if(current.length!==1)return current;
+        const doc={...current[0]};
+        if(values.documentType&&(!doc.document_type||doc.document_type===previous.documentType))doc.document_type=values.documentType;
+        if(values.documentNumber&&(!doc.document_reference||doc.document_reference===previous.documentNumber))doc.document_reference=values.documentNumber;
+        if(values.documentStatus&&(!previous.documentStatus||doc.check_status===previous.documentStatus))doc.check_status=values.documentStatus as InspectionDocumentStatus;
+        return [doc];
+      });
+    }
+    voicePrevious.current={...previous,...values};
+    if(values.checkpost){
+      const match=checkposts.find(p=>p.name.toLowerCase()===values.checkpost!.toLowerCase()||p.code.toLowerCase()===values.checkpost!.toLowerCase());
+      if(match)voicePrevious.current.checkpost=match.id;
+    }
+  };
+
 
   useEffect(()=>{
     let cancelled=false;
@@ -391,27 +418,70 @@ function VehicleInspection({roleCodes}:{roleCodes:string[]}) {
         cash_findings:cashRows,
         goods_findings:goodsRows,
       });
+      window.dispatchEvent(new Event('checksetu-inspection-saved'));
       setCreated(result);
+      setSavePopup({title:'Inspection saved',message:'The complete inspection draft was saved. Reference: '+result.reference_number});
       setStep(5);
     }catch(reason){setSaveError(errorMessage(reason,'Unexpected error saving the full inspection draft.'));}
     finally{setSaving(false);}
   };
 
   const createAnother=()=>{
-    setForm(emptyVehicleDraft);setPersons([newInspectionPerson('driver')]);setDocuments([newInspectionDocument()]);setCashFindings([]);setGoodsFindings([]);setCreated(null);setSaveError(null);setStep(1);
+    voicePrevious.current={};setForm(emptyVehicleDraft);setPersons([newInspectionPerson('driver')]);setDocuments([newInspectionDocument()]);setCashFindings([]);setGoodsFindings([]);setCreated(null);setSaveError(null);setStep(1);
+  };
+  const loadDemoInspection=(registration:string)=>{
+    const samples:Record<string,{driver:string;passenger:string;goods:string;amount:string}>={
+      KA14AB1234:{driver:'Arun Demo',passenger:'Meera Demo',goods:'Travel bags',amount:'2500'},
+      KA15CD5678:{driver:'Kiran Demo',passenger:'Nisha Demo',goods:'Personal parcels',amount:'1200'},
+      KA17EF9012:{driver:'Ravi Demo',passenger:'Anita Demo',goods:'Cartons of stationery',amount:'4800'},
+      KA20GH3456:{driver:'Prakash Demo',passenger:'Divya Demo',goods:'Travel luggage',amount:'3500'},
+    };
+    const sample=samples[registration];
+    if(!sample)return;
+    setPersons([
+      {...newInspectionPerson('driver'),display_name:sample.driver,phone_number:'0000000000',identity_document_reference:'DEMO-DL-'+registration,remarks:'Fictional demo record'},
+      {...newInspectionPerson('passenger'),display_name:sample.passenger,phone_number:'0000000000',identity_document_type:'Demo ID',identity_document_reference:'DEMO-ID-'+registration,seat_or_position:'Passenger',remarks:'Fictional demo record'},
+    ]);
+    setDocuments([
+      {...newInspectionDocument(),document_type:'Registration certificate',document_reference:'DEMO-RC-'+registration,issuing_authority:'Demo RTO',issue_date:'2022-01-01',expiry_date:'2037-01-01',remarks:'Sample only'},
+      {...newInspectionDocument(),subject_type:'driver',person_index:0,document_type:'Driving licence',document_reference:'DEMO-DL-'+registration,issuing_authority:'Demo RTO',issue_date:'2022-01-01',expiry_date:'2032-01-01',remarks:'Sample only'},
+      {...newInspectionDocument(),subject_type:'passenger',person_index:1,document_type:'Demo ID',document_reference:'DEMO-ID-'+registration,issuing_authority:'Demo authority',remarks:'Sample only'},
+    ]);
+    setCashFindings([{...newCashFinding(),estimated_amount:sample.amount,cash_source_description:'Declared travel expenses (demo)',notes:'Fictional sample; verify actual findings.'}]);
+    setGoodsFindings([{...newGoodsFinding(),category:'Personal goods',description:sample.goods,quantity:'2',unit:'items',estimated_value:'800',origin_reference:'Demo origin',destination_reference:'Demo destination',custody_reference:'',seal_reference:''}]);
+  };
+  const continuePeople=()=>{
+    if(!persons.some(p=>p.person_type==='driver'&&p.display_name.trim())||persons.some(p=>!p.display_name.trim())){
+      setSavePopup({title:'Name required',message:'Enter a name for the driver and each added passenger, or remove empty passenger entries.'});
+      return;
+    }
+    setStep(3);
+    onContinue?.();
+    setSavePopup({title:'Person details updated',message:'Your changes are in the current inspection. Save the complete inspection on the Review step to store them.'});
   };
   const updatePerson=(index:number,patch:Partial<InspectionPersonDraft>)=>setPersons(current=>current.map((person,i)=>i===index?{...person,...patch}:person));
 
   return <>
-    <PageHeader title="Vehicle Inspection" subtitle="Authenticated FastAPI save · Supabase transaction · RLS enforced" action={created?<button type="button" className="btn primary" onClick={createAnother}>＋ New inspection</button>:undefined}/>
-    {!canCreate&&<div className="data-connection error" role="alert">This account cannot create inspections. Sign in with an active Field Officer profile assigned to an active checkpost. Existing RLS rules enforce this restriction.</div>}
-    {checkpostsError&&<div className="data-connection error" role="alert">Could not load active assigned checkposts: {checkpostsError} <button className="btn ghost" type="button" onClick={()=>setCheckpostRefresh(value=>value+1)}>Retry</button></div>}
-    {canCreate&&!checkpostsLoading&&!checkpostsError&&checkposts.length===0&&<div className="data-connection info" role="status">No active assigned checkposts are visible to this Field Officer. Ask a local administrator to review the checkpost assignment.</div>}
+    <PageHeader title={peopleMode?"Driver & Passenger Details":"Vehicle Inspection"} subtitle={peopleMode?"Add or edit people for the current inspection":"Authenticated FastAPI save · Supabase transaction · RLS enforced"} action={created?<button type="button" className="btn primary" onClick={createAnother}>＋ New inspection</button>:undefined}/>
+    {!peopleMode&&!canCreate&&<div className="data-connection error" role="alert">This account cannot create inspections. Sign in with an active Field Officer profile assigned to an active checkpost. Existing RLS rules enforce this restriction.</div>}
+    {!peopleMode&&checkpostsError&&<div className="data-connection error" role="alert">Could not load active assigned checkposts: {checkpostsError} <button className="btn ghost" type="button" onClick={()=>setCheckpostRefresh(value=>value+1)}>Retry</button></div>}
+    {!peopleMode&&canCreate&&!checkpostsLoading&&!checkpostsError&&checkposts.length===0&&<div className="data-connection info" role="status">No active assigned checkposts are visible to this Field Officer. Ask a local administrator to review the checkpost assignment.</div>}
     {created&&<div className="data-connection success" role="status">Inspection {created.reference_number} and all entered person, document, cash, and goods details were saved together as a {created.status} draft. Add photos or files from Evidence Capture.</div>}
     {saveError&&<div className="data-connection error" role="alert">{saveError}</div>}
     <article className="panel inspection-workbench">
-      <div className="stepper">{steps.map((name,i)=><button type="button" key={name} className={step===i+1?'active':step>i+1?'done':''} onClick={()=>setStep(i+1)}><span>{step>i+1?'✓':i+1}</span><b>{name}</b></button>)}</div>
-      {step===1&&<div className="form-section vehicle-step"><div className="vehicle-preview"><div className="vehicle-silhouette"><span className="vehicle-body"/><span className="vehicle-window"/><span className="vehicle-light left"/><span className="vehicle-light right"/><span className="wheel left"/><span className="wheel right"/></div><Badge tone="blue">New inspection</Badge></div><div className="vehicle-form"><div className="form-section-head"><h2>Vehicle details</h2><span>Required fields are marked *</span></div><div className="form-grid">
+      {!peopleMode&&!created&&<InspectionVoiceAssistant onValues={applyVoice} onNext={()=>setStep(value=>Math.min(5,value+1))}/>}
+      {!peopleMode&&<div className="stepper">{steps.map((name,i)=><button type="button" key={name} className={step===i+1?'active':step>i+1?'done':''} onClick={()=>setStep(i+1)}><span>{step>i+1?'✓':i+1}</span><b>{name}</b></button>)}</div>}
+      {step===1&&<div className="form-section vehicle-step"><div className="vehicle-preview"><div className="vehicle-silhouette"><span className="vehicle-body"/><span className="vehicle-window"/><span className="vehicle-light left"/><span className="vehicle-light right"/><span className="wheel left"/><span className="wheel right"/></div><Badge tone="blue">New inspection</Badge></div><div className="vehicle-form"><div className="form-section-head"><h2>Vehicle details</h2><span>Required fields are marked *</span></div><small>Choosing a demo plate also fills fictional driver, passenger, documents and findings. Review and edit before saving.</small>{!created&&<PlateScanner onFound={(number,history,demo)=>{if(demo)loadDemoInspection(number);setForm(current=>({
+        ...current,registrationNumber:number,
+        make:demo?.vehicle_make??history?.vehicle_make??'',
+        model:demo?.vehicle_model??history?.vehicle_model??'',
+        modelYear:demo?.model_year??'',
+        color:demo?.color??'',
+        vehicleCategory:demo?.vehicle_category??(['Car','Light goods vehicle','Passenger bus','Two-wheeler'].find(
+          category=>category.toLowerCase()===history?.vehicle_category?.toLowerCase())??'')
+      }));}}/>}
+      <DuplicateInspectionAlert registration={form.registrationNumber}/>
+      <div className="form-grid">
         <label>Vehicle number *<input required value={form.registrationNumber} onChange={e=>setForm(current=>({...current,registrationNumber:e.target.value.toUpperCase()}))}/></label>
         <label>Vehicle category *<select required value={form.vehicleCategory} onChange={e=>setForm(current=>({...current,vehicleCategory:e.target.value}))}><option value="">Select category</option><option>Light goods vehicle</option><option>Passenger bus</option><option>Car</option><option>Two-wheeler</option></select></label>
         <label>Make<input value={form.make} onChange={e=>setForm(current=>({...current,make:e.target.value}))}/></label><label>Model<input value={form.model} onChange={e=>setForm(current=>({...current,model:e.target.value}))}/></label>
@@ -432,7 +502,7 @@ function VehicleInspection({roleCodes}:{roleCodes:string[]}) {
       </div>}
       {step===3&&<div className="form-section"><div className="form-section-head"><h2>Document checks</h2><button type="button" className="btn secondary" onClick={()=>setDocuments(current=>[...current,newInspectionDocument()])}>＋ Add document check</button></div>
         {documents.map((document,index)=><section className="panel document-entry" key={index}><div className="form-section-head"><h3>Document {index+1}</h3><button type="button" className="btn ghost" onClick={()=>setDocuments(current=>current.filter((_,i)=>i!==index))}>Remove</button></div><div className="form-grid">
-          <label>Document subject<select value={document.subject_type} onChange={event=>{const subject_type=event.target.value as InspectionDocumentDraft['subject_type'];const person_index=subject_type==='vehicle'?null:persons.findIndex(person=>person.person_type===subject_type);setDocuments(current=>current.map((row,i)=>i===index?{...row,subject_type,person_index:person_index<0?null:person_index}:row));}}><option value="vehicle">Vehicle</option><option value="driver">Driver</option><option value="passenger">Passenger</option></select></label>
+          <label>Document subject<select value={document.subject_type} onChange={event=>{const subject_type=event.target.value as InspectionDocumentDraft['subject_type'];const person_index=subject_type==='vehicle'?null:persons.findIndex(person=>person.person_type===subject_type);setDocuments(current=>current.map((row,i)=>i===index?{...row,subject_type,person_index:person_index===null||person_index<0?null:person_index}:row));}}><option value="vehicle">Vehicle</option><option value="driver">Driver</option><option value="passenger">Passenger</option></select></label>
           {document.subject_type!=='vehicle'&&<label>Person<select value={document.person_index??''} onChange={event=>setDocuments(current=>current.map((row,i)=>i===index?{...row,person_index:event.target.value===''?null:Number(event.target.value)}:row))}><option value="">Select named person</option>{persons.map((person,personIndex)=>person.person_type===document.subject_type&&person.display_name.trim()?<option key={personIndex} value={personIndex}>{person.display_name}</option>:null)}</select></label>}
           <label>Document type<input value={document.document_type} onChange={event=>setDocuments(current=>current.map((row,i)=>i===index?{...row,document_type:event.target.value}:row))} placeholder="Registration certificate / licence" maxLength={120}/></label>
           <label>Document number<input value={document.document_reference} onChange={event=>setDocuments(current=>current.map((row,i)=>i===index?{...row,document_reference:event.target.value}:row))} maxLength={160}/></label>
@@ -448,94 +518,34 @@ function VehicleInspection({roleCodes}:{roleCodes:string[]}) {
         <div className="data-connection info">After saving this draft, add photographs and file evidence through the Evidence Capture screen and link it to the new inspection.</div>
       </div>}
       {step===5&&<div className="form-section"><div className="form-section-head"><h2>{created?'Inspection draft saved':'Review & save complete draft'}</h2><span>{created?'Persisted in Supabase':'One authenticated database transaction'}</span></div><div className="review-grid"><article><p>Vehicle</p><strong>{form.registrationNumber.trim()||'Not entered'}</strong><span>{form.vehicleCategory||'Category not selected'}</span></article><article><p>Checkpost</p><strong>{selectedCheckpost?.name||'Not selected'}</strong><span>{selectedCheckpost?.code||'Choose an assigned active checkpost'}</span></article><article><p>Driver / passengers</p><strong>{persons.filter(person=>person.display_name.trim()).length}</strong><span>Named people and details</span></article><article><p>Document checks</p><strong>{documents.filter(document=>document.document_type.trim()).length}</strong><span>Verification status and references</span></article><article><p>Cash / goods findings</p><strong>{cashFindings.filter(row=>Boolean(row.estimated_amount||row.cash_source_description.trim()||row.quantity_reference.trim()||row.notes.trim())).length} / {goodsFindings.filter(row=>Boolean(row.description.trim())).length}</strong><span>Cash items / goods items</span></article><article><p>Evidence files</p><strong>Separate step</strong><span>Attach after save in Evidence Capture</span></article></div></div>}
-      <div className="form-actions"><button type="button" className="btn secondary" disabled={step===1||saving||!!created} onClick={()=>setStep(value=>Math.max(1,value-1))}>← Back</button>{step<5?<button type="button" className="btn primary" disabled={saving||!!created} onClick={()=>setStep(value=>Math.min(5,value+1))}>Next →</button>:created?<button type="button" className="btn secondary" onClick={createAnother}>Create another inspection</button>:<button type="button" className="btn primary" disabled={!canCreate||checkpostsLoading||!!checkpostsError||checkposts.length===0||saving} onClick={()=>void saveInspection()}>{saving?'Saving complete draft…':'Save complete inspection draft'}</button>}</div>
+      {step===2&&!created&&<div className="form-actions"><button type="button" className="btn primary" onClick={continuePeople}>{peopleMode?"Apply person details":"Save person details & continue"}</button></div>}
+      {!peopleMode&&<div className="form-actions"><button type="button" className="btn secondary" disabled={step===1||saving||!!created} onClick={()=>setStep(value=>Math.max(1,value-1))}>← Back</button>{step<5?<button type="button" className="btn primary" disabled={saving||!!created} onClick={()=>setStep(value=>Math.min(5,value+1))}>Next →</button>:created?<button type="button" className="btn secondary" onClick={createAnother}>Create another inspection</button>:<button type="button" className="btn primary" disabled={!canCreate||checkpostsLoading||!!checkpostsError||checkposts.length===0||saving} onClick={()=>void saveInspection()}>{saving?'Saving complete draft…':'Save complete inspection draft'}</button>}</div>}
+      {step===5&&<InspectionReportPanel
+        key={JSON.stringify([form,persons,documents,cashFindings,goodsFindings])}
+        inspectionId={created?.inspection_id}
+        registration={form.registrationNumber}
+        checkpost={selectedCheckpost?.name??''}
+        details={{
+          make:form.make, model:form.model, year:form.modelYear, color:form.color,
+          documents:documents.filter(d=>d.document_type.trim()).map(d=>d.document_type+': '+d.check_status),
+        }}
+        facts={{
+          vehicle_category: ({'Car':'car','Light goods vehicle':'light goods vehicle','Passenger bus':'passenger bus','Two-wheeler':'two-wheeler'} as Record<string,string>)[form.vehicleCategory]??'other',
+          driver_count: persons.filter(p=>p.person_type==='driver'&&p.display_name.trim()).length,
+          passenger_count: persons.filter(p=>p.person_type==='passenger'&&p.display_name.trim()).length,
+          document_statuses: documents.filter(d=>d.document_type.trim()).map(d=>d.check_status),
+          cash_items: cashFindings.length,
+          goods_items: goodsFindings.filter(g=>g.description.trim()).length,
+        }}
+      />}
     </article>
-  </>;
-}
-
-function DriverPassengerDetails() {
-  const [tab,setTab]=useState('all');
-  const [modal,setModal]=useState(false);
-  const people=demoInspections.flatMap(i=>i.persons.map(p=>({...p,inspection:i.referenceNumber})));
-  const filtered=people.filter(p=>tab==='all'||p.personType===tab);
-  return <>
-    <PageHeader title="Driver & Passenger Details" subtitle="Synthetic demo records only · changes are not persisted" action={<button className="btn primary" onClick={()=>setModal(true)}>＋ Add person</button>}/>
-    <article className="panel">
-      <div className="tabs"><button className={tab==='all'?'active':''} onClick={()=>setTab('all')}>All <span>{people.length}</span></button><button className={tab==='driver'?'active':''} onClick={()=>setTab('driver')}>Drivers <span>{people.filter(p=>p.personType==='driver').length}</span></button><button className={tab==='passenger'?'active':''} onClick={()=>setTab('passenger')}>Passengers <span>{people.filter(p=>p.personType==='passenger').length}</span></button></div>
-      <div className="person-cards">{filtered.map(p=><article key={p.id}><div className="person-avatar">{p.personType==='driver'?'DR':'PA'}</div><div className="person-info"><div className="record-head"><strong>{p.displayName}</strong><Badge>{p.personType}</Badge></div><small>Document</small><b>{p.identityDocumentType}</b><small>Masked reference</small><b>{p.identityDocumentReference}</b><small>Inspection</small><b>{p.inspection}</b><button className="btn ghost">View details</button></div></article>)}</div>
-    </article>
-    {modal&&<div className="modal-backdrop" onMouseDown={()=>setModal(false)}><section className="modal small-modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>Add synthetic person</h2><button className="icon-button" onClick={()=>setModal(false)}>×</button></div><div className="form-grid"><label>Role<select><option>Driver</option><option>Passenger</option></select></label><label>Display name *<input required defaultValue="Synthetic Person"/></label><label>Document type<select><option>Synthetic test ID</option></select></label><label>Masked reference<input defaultValue="***-0000"/></label></div><div className="modal-actions"><button className="btn secondary" onClick={()=>setModal(false)}>Cancel</button><button className="btn primary" onClick={()=>setModal(false)}>Add person</button></div></section></div>}
-  </>;
-}
-
-function DocumentVerification() {
-  const [filter,setFilter]=useState('all');
-  const [file,setFile]=useState<File|null>(null);
-  const [consent,setConsent]=useState(false);
-  const [review,setReview]=useState<AIDocumentReview|null>(null);
-  const [reviewLoading,setReviewLoading]=useState(false);
-  const [reviewError,setReviewError]=useState<string|null>(null);
-  const records=demoInspections.flatMap(i=>i.documentChecks.map(d=>({...d,inspection:i.referenceNumber,vehicle:i.vehicleRegistration})));
-  const filtered=records.filter(r=>filter==='all'||r.checkStatus===filter);
-  const runReview=async()=>{
-    setReviewError(null);
-    setReview(null);
-    if(!file){
-      setReviewError('Choose a PDF, JPEG, or PNG document first.');
-      return;
-    }
-    if(!consent){
-      setReviewError('Confirm that you are authorized to send this document to the configured AI provider.');
-      return;
-    }
-    setReviewLoading(true);
-    try{
-      setReview(await reviewDocument(file));
-    }catch(reason){
-      setReviewError(errorMessage(reason,'AI document review could not be completed.'));
-    }finally{
-      setReviewLoading(false);
-    }
-  };
-  return <>
-    <PageHeader title="Document Verification" subtitle="Optional AI suggestions are not saved as verification decisions"/>
-    <article className="panel form-panel">
-      <div className="panel-head"><div><h2>AI-assisted document review</h2><span>Supervisor/Admin only · file is sent to Gemini only after confirmation</span></div><Badge tone="gold">Human review required</Badge></div>
-      <label>Inspection document<input type="file" accept="application/pdf,image/jpeg,image/png" onChange={event=>{setFile(event.target.files?.[0]??null);setReview(null);setReviewError(null);}}/><small>PDF, JPEG or PNG · maximum 10 MiB. The review is not stored in the database.</small></label>
-      <label className="checkbox-line"><input type="checkbox" checked={consent} onChange={event=>setConsent(event.target.checked)}/> I am authorized to send this document to the configured AI provider for suggestions.</label>
-      {reviewError&&<div className="data-connection error" role="alert">{reviewError}</div>}
-      <div className="form-actions right"><button className="btn primary" type="button" disabled={reviewLoading||!file||!consent} onClick={()=>void runReview()}>{reviewLoading?'Requesting suggestions…':'Request AI suggestions'}</button></div>
-      {review&&<section className="review-banner"><span>AI</span><div><strong>{review.label}</strong><p>{review.result.summary}</p>{review.result.document_type&&<p>Suggested document type: {review.result.document_type}</p>}{review.result.suggestions.map((suggestion,index)=><p key={`${suggestion.field}-${index}`}><strong>{suggestion.field}</strong> — {suggestion.observation} ({Math.round(suggestion.confidence*100)}% model confidence)</p>)}{review.result.questions_for_reviewer.map((question,index)=><p key={`${question}-${index}`}>Reviewer question: {question}</p>)}<p>{review.disclaimer}</p></div></section>}
-    </article>
-    <div className="data-connection info" role="status">The records below are synthetic demo examples; their status controls do not persist database changes.</div>
-    <div className="segmented wide-segment"><button className={filter==='all'?'active':''} onClick={()=>setFilter('all')}>All ({records.length})</button><button className={filter==='present'?'active':''} onClick={()=>setFilter('present')}>Present</button><button className={filter==='missing'?'active':''} onClick={()=>setFilter('missing')}>Missing</button><button className={filter==='unable_to_verify'?'active':''} onClick={()=>setFilter('unable_to_verify')}>Unable to verify</button></div>
-    <div className="document-grid">{filtered.map(d=><article className="document-card" key={d.id}><div className="document-card-head"><div className="document-icon">DOC</div><Badge tone={d.checkStatus==='present'?'green':d.checkStatus==='unable_to_verify'||d.checkStatus==='missing'?'gold':'blue'}>{d.checkStatus.replace('_',' ')}</Badge></div><h3>{d.documentType}</h3><dl><div><dt>Vehicle</dt><dd>{d.vehicle}</dd></div><div><dt>Reference</dt><dd>{d.documentReference}</dd></div><div><dt>Subject</dt><dd>{d.subjectType}</dd></div></dl><label>Status<select defaultValue={d.checkStatus} disabled><option value="present">Present</option><option value="missing">Missing</option><option value="invalid">Invalid</option><option value="expired">Expired</option><option value="unable_to_verify">Unable to verify</option></select></label><label>Remarks<textarea defaultValue={d.remarks} readOnly/></label></article>)}</div>
-  </>;
-}
-
-function CashGoods() {
-  const [type,setType]=useState<'Cash'|'Goods'>('Cash');
-  const [saved,setSaved]=useState(false);
-  const [errors,setErrors]=useState<Record<string,string>>({});
-  const findings=demoInspections.flatMap(i=>i.findings.map(f=>({...f,inspection:i.referenceNumber,vehicle:i.vehicleRegistration})));
-  const save=(e:FormEvent<HTMLFormElement>)=>{
-    e.preventDefault();
-    const form=new FormData(e.currentTarget as HTMLFormElement);
-    const nextErrors:Record<string,string>={};
-    if(!String(form.get('description')||'').trim()) nextErrors.description='Description is required.';
-    if(!String(form.get('quantity')||'').trim()) nextErrors.quantity= type==='Cash'?'Amount is required.':'Quantity is required.';
-    setErrors(nextErrors);
-    if(!Object.keys(nextErrors).length) setSaved(true);
-  };
-  return <>
-    <PageHeader title="Cash & Goods Inspection" subtitle="Demo-only form · findings are not saved to Supabase"/>
-    {saved&&<div className="inline-confirm"><span>✓</span><div><strong>Demo finding staged in this page</strong><small>No database record was created or submitted for enforcement.</small></div><button className="icon-button" onClick={()=>setSaved(false)}>×</button></div>}
-    <section className="cash-layout"><article className="panel cash-panel"><div className="cash-head"><span className="finding-symbol">₹</span><div><h2>Cash Details</h2><small>Cash count and observation</small></div></div><form onSubmit={save}>
-      <div className="form-grid"><label>Cash Amount *<input name="quantity" type="number" min="0" placeholder="2500" aria-invalid={!!errors.quantity}/>{errors.quantity&&<small className="field-error">{errors.quantity}</small>}</label><label>Currency<select><option>INR</option><option>USD</option></select></label><label>Source / declaration<input placeholder="Synthetic source"/></label><label>Inspection<select>{demoInspections.map(i=><option key={i.id}>{i.referenceNumber}</option>)}</select></label><label className="span-two">Remarks<textarea name="description" placeholder="Enter synthetic cash remarks" aria-invalid={!!errors.description}/>{errors.description&&<small className="field-error">{errors.description}</small>}</label></div><div className="form-actions right"><button type="button" className="btn secondary">Clear</button><button className="btn primary" type="submit">Save cash finding</button></div>
-    </form></article>
-    <article className="panel goods-panel"><div className="cash-head"><span className="finding-symbol goods">G</span><div><h2>Goods Details</h2><small>Goods quantity and description</small></div></div><form onSubmit={save}>
-      <div className="form-grid"><label>Goods Type<select><option>Electronics</option><option>Textiles</option><option>Food</option><option>Other</option></select></label><label>Quantity<input type="number" min="0" placeholder="5"/></label><label>Unit<select><option>Units</option><option>Kg</option><option>Litres</option></select></label><label>Estimated Value<input type="number" min="0" placeholder="25000"/></label><label className="span-two">Remarks<textarea name="description" placeholder="Enter synthetic goods remarks"/>{errors.description&&<small className="field-error">{errors.description}</small>}</label></div><div className="form-actions right"><button type="button" className="btn secondary">Clear</button><button className="btn primary" type="submit">Save goods finding</button></div>
-    </form></article></section>
+    {savePopup&&<div className="modal-backdrop">
+      <section className="modal small-modal" role="dialog" aria-modal="true" aria-labelledby="save-popup-title">
+        <h2 id="save-popup-title">{savePopup.title}</h2>
+        <p>{savePopup.message}</p>
+        <div className="form-actions"><button type="button" autoFocus className="btn primary" onClick={()=>setSavePopup(null)}>OK</button></div>
+      </section>
+    </div>}
   </>;
 }
 
@@ -543,7 +553,7 @@ function EvidenceCapture() {
   const [file,setFile]=useState<File|null>(null);
   const [preview,setPreview]=useState('');
   const [location,setLocation]=useState('Location not requested');
-  const [coords,setCoords]=useState<{latitude:number;longitude:number}|null>(null);
+  const [coords,setCoords]=useState<EvidenceCoordinates|null>(null);
   const mobileCameraInputRef=useRef<HTMLInputElement|null>(null);
   const [inspections,setInspections]=useState<APIInspection[]>([]);
   const [selectedInspection,setSelectedInspection]=useState('');
@@ -552,6 +562,7 @@ function EvidenceCapture() {
   const [uploading,setUploading]=useState(false);
   const [uploadError,setUploadError]=useState<string|null>(null);
   const [savedEvidence,setSavedEvidence]=useState<APIEvidence|null>(null);
+  const [reportNotice,setReportNotice]=useState('');
   const [reload,setReload]=useState(0);
   const [cameraOpen,setCameraOpen]=useState(false);
   const [cameraStream,setCameraStream]=useState<MediaStream|null>(null);
@@ -572,9 +583,10 @@ function EvidenceCapture() {
   const requestLocation=()=>{
     if(!navigator.geolocation){setLocation('Browser geolocation unavailable');return;}
     setLocation('Waiting for browser permission...');
-    navigator.geolocation.getCurrentPosition(p=>{setCoords({latitude:p.coords.latitude,longitude:p.coords.longitude});setLocation(`Received from browser device · ±${Math.round(p.coords.accuracy)} m`);},e=>{setCoords(null);setLocation(`Unavailable: ${e.message}`);},{enableHighAccuracy:true,timeout:10000});
+    navigator.geolocation.getCurrentPosition(p=>{setCoords({latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy});setLocation(`Received from browser device · ±${Math.round(p.coords.accuracy)} m`);},e=>{setCoords(null);setLocation(`Unavailable: ${e.message}`);},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
   };
   const selectFile=(selected?:File)=>{
+    setReportNotice('');
     setFile(selected??null);
     setSavedEvidence(null);
     setUploadError(null);
@@ -597,6 +609,19 @@ function EvidenceCapture() {
     context.drawImage(video,0,0,canvas.width,canvas.height);
     canvas.toBlob(blob=>{if(!blob){setUploadError('Could not create the captured photo.');return;}selectFile(new File([blob],`checksetu-evidence-${Date.now()}.jpg`,{type:'image/jpeg'}));closeCamera();requestLocation();},'image/jpeg',0.9);
   };
+  const addPhotoToReport=async(outcome:'suspicious'|'not_detected')=>{
+    if(!file||!file.type.startsWith('image/')||!selectedInspection||uploading)return;
+    setUploading(true);setUploadError(null);
+    try{
+      const evidence=savedEvidence??await uploadEvidence(file,selectedInspection,coords??undefined);
+      setSavedEvidence(evidence);
+      await savePhotoReview({inspection_id:selectedInspection,evidence_id:evidence.id,outcome,remarks:''});
+      setFile(null);setPreview('');setSavedEvidence(null);
+      setUploadError(null);
+      setReportNotice('Photo added to the inspection report as '+(outcome==='suspicious'?'Suspicious':'Not detected')+'.');
+    }catch(reason){setUploadError(errorMessage(reason,'Could not add the photo to the report.'));}
+    finally{setUploading(false);}
+  };
   const saveEvidence=async()=>{
     setUploadError(null);
     setSavedEvidence(null);
@@ -617,29 +642,27 @@ function EvidenceCapture() {
     {uploadError&&<div className="data-connection error" role="alert">{uploadError}</div>}
     {savedEvidence&&<div className="data-connection success" role="status">Evidence {savedEvidence.evidence_reference} and its metadata were saved. The object remains private in {savedEvidence.storage_bucket}; no public URL was created.</div>}
     <section className="evidence-layout"><article className="panel form-panel"><div className="panel-head"><div><h2>Capture details</h2><span>Supabase private storage · metadata linked to an inspection</span></div></div>
-      <label>Inspection *<select value={selectedInspection} disabled={loadingInspections||!!inspectionError} onChange={event=>setSelectedInspection(event.target.value)}><option value="">{loadingInspections?'Loading visible inspections…':'Select an inspection'}</option>{inspections.map(inspection=><option key={inspection.id} value={inspection.id}>{inspection.reference_number} · {inspection.status}</option>)}</select></label>
+      <label>Inspection *<select value={selectedInspection} disabled={loadingInspections||!!inspectionError} onChange={event=>{setSelectedInspection(event.target.value);setSavedEvidence(null);setReportNotice('');}}><option value="">{loadingInspections?'Loading visible inspections…':'Select an inspection'}</option>{inspections.map(inspection=><option key={inspection.id} value={inspection.id}>{inspection.reference_number} · {inspection.status}</option>)}</select></label>
       {inspections.length===0&&!loadingInspections&&!inspectionError&&<div className="empty-state">No inspections are visible to this account. Evidence cannot be uploaded without an authorized inspection.</div>}
       <div className="evidence-camera-actions"><button type="button" className="btn primary" onClick={()=>{setUploadError(null);if(window.matchMedia('(pointer: coarse)').matches)mobileCameraInputRef.current?.click();else void startCamera();}}>📷 Take photo</button><span>Use the rear camera on mobile, or the camera preview on desktop.</span></div>
       <input ref={mobileCameraInputRef} type="file" accept="image/*" capture="environment" hidden onChange={event=>{const photo=event.target.files?.[0];if(photo){selectFile(photo);requestLocation();}event.target.value='';}}/>
       <label className="upload-zone"><input type="file" accept="application/pdf,image/jpeg,image/png" onChange={e=>selectFile(e.target.files?.[0])}/>{preview?<img src={preview} alt="Selected evidence preview"/>:<><span>＋</span><strong>Select a PDF, JPEG, or PNG</strong><small>Private upload · maximum 50 MiB</small></>}</label>
+      <section className="form-section">
+        <h2>Photo result</h2>
+        <p>Select an inspection and take or choose a photo. Choose a result to add the photo to the report.</p>
+        <div className="form-actions">
+          <button type="button" className="btn" style={{background:'#b3261e',color:'white'}}
+            disabled={!selectedInspection||!file?.type.startsWith('image/')||uploading} onClick={()=>void addPhotoToReport('suspicious')}>Suspicious</button>
+          <button type="button" className="btn" style={{background:'#237a45',color:'white'}}
+            disabled={!selectedInspection||!file?.type.startsWith('image/')||uploading} onClick={()=>void addPhotoToReport('not_detected')}>Not suspicious / Not detected</button>
+        </div>
+      </section>
+      {reportNotice&&<p role="status">{reportNotice}</p>}
       {file&&<p className="file-name">Selected: {file.name} · {(file.size/1024/1024).toFixed(2)} MiB</p>}
       <div className="location-panel"><div><small>Location status</small><strong>{location}</strong></div><button className="btn secondary" onClick={requestLocation}>⌖ Request location</button></div>
-      {coords&&<div className="data-connection info" role="status">Device GPS: {coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}. Coordinates will be saved with the evidence metadata.</div>}<div className="form-actions right"><button type="button" className="btn secondary" disabled={uploading} onClick={()=>selectFile(undefined)}>Clear file</button><button type="button" className="btn primary" disabled={!file||!selectedInspection||loadingInspections||!!inspectionError||uploading} onClick={()=>void saveEvidence()}>{uploading?'Uploading privately…':'Upload evidence'}</button></div>
+      {coords&&<EvidenceLocationMap coords={coords}/>}<div className="form-actions right"><button type="button" className="btn secondary" disabled={uploading} onClick={()=>selectFile(undefined)}>Clear file</button><button type="button" className="btn primary" disabled={!file||!selectedInspection||loadingInspections||!!inspectionError||uploading} onClick={()=>void saveEvidence()}>{uploading?'Uploading privately…':'Upload evidence'}</button></div>
     </article><aside className="panel capture-guidance"><h2>Capture guidance</h2><div><span>1</span><p><strong>Choose an authorized inspection</strong><small>The API applies the caller’s Supabase RLS permissions.</small></p></div><div><span>2</span><p><strong>Take a photo or choose a file</strong><small>JPEG/PNG images and PDF files upload to private storage.</small></p></div><div><span>3</span><p><strong>Upload and verify metadata</strong><small>Hash and capture time are stored with evidence metadata.</small></p></div></aside></section>
     {cameraOpen&&<div className="readiness-camera-backdrop" role="dialog" aria-modal="true" aria-label="Take evidence photo"><section className="readiness-camera-card"><div className="panel-head"><div><h2>Take evidence photo</h2><span>Keep the evidence in frame, then capture.</span></div><button type="button" className="btn secondary" onClick={closeCamera}>Close</button></div><video ref={videoRef} autoPlay playsInline muted/><div className="readiness-camera-actions"><button type="button" className="btn secondary" onClick={closeCamera}>Cancel</button><button type="button" className="btn primary" onClick={capturePhoto}>Capture photo</button></div></section></div>}
-  </>;
-}
-
-function EvidenceRepository() {
-  const [search,setSearch]=useState('');
-  const [chain,setChain]=useState('All');
-  const evidence=demoInspections.flatMap(i=>i.evidence.map(e=>({...e,inspection:i.referenceNumber,vehicle:i.vehicleRegistration})));
-  const filtered=evidence.filter(e=>(chain==='All'||e.chainStatus===chain)&&`${e.evidenceReference} ${e.inspection} ${e.vehicle}`.toLowerCase().includes(search.toLowerCase()));
-  return <>
-    <PageHeader title="Evidence Repository" subtitle="Synthetic examples only · uploaded evidence metadata is not listed here yet"/>
-    <article className="panel"><div className="repository-toolbar"><label className="compact-search wide"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search reference, vehicle or inspection"/><b>⌕</b></label><select value={chain} onChange={e=>setChain(e.target.value)}><option>All</option><option>captured</option><option>verified</option><option>transferred</option></select><span>{filtered.length} items</span></div>
-      {filtered.length?<div className="evidence-grid">{filtered.map(e=><article className="evidence-card" key={e.id}><div className="evidence-thumb">Evidence<br/><b>{(e.mimeType.split('/')[1]||'FILE').toUpperCase()}</b></div><div className="evidence-meta"><div className="record-head"><strong>{e.evidenceReference}</strong><Badge tone={e.chainStatus==='verified'?'green':'gold'}>{e.chainStatus}</Badge></div><dl><div><dt>Inspection</dt><dd>{e.inspection}</dd></div><div><dt>Captured</dt><dd>{shortDate(e.captureTime)}</dd></div><div><dt>Coordinates</dt><dd>{e.coordinates}</dd></div></dl><p className="hash">{e.storageObjectPath}</p><button className="btn ghost">View metadata</button></div></article>)}</div>:<div className="empty-state"><span>⌕</span><h3>No evidence matches</h3><p>Change the reference or chain-status filter.</p></div>}
-    </article>
   </>;
 }
 
@@ -750,16 +773,6 @@ function IncidentManagement() {
   </>;
 }
 
-function LiveMonitoring() {
-  const [paused,setPaused]=useState(false);
-  const events=[['08:48','Inspection submitted','INS-SYN-2026-001','under_review'],['08:36','Evidence metadata captured','EV-SYN-2026-101','captured'],['08:26','Document check opened for review','INS-SYN-2026-001','action_required'],['07:58','Officer at check post','CP-SYN-101','active']] as const;
-  return <>
-    <PageHeader title="Live Monitoring" subtitle="Synthetic current activity and check post status" action={<button className="btn secondary" onClick={()=>setPaused(p=>!p)}>{paused?'▶ Resume demo':'Ⅱ Pause demo'}</button>}/>
-    <div className={`live-banner ${paused?'paused':''}`}><i/><div><strong>{paused?'Synthetic stream paused':'Synthetic demo stream active'}</strong><span>{paused?'Activity is shown as a static snapshot':'No real-time backend is connected'}</span></div></div>
-    <section className="live-layout"><article className="panel live-checkpost"><div className="live-photo"><Badge tone="red">● LIVE</Badge><div className="road-cones"><i/><i/><i/></div><div className="live-vehicle"><span/><i/><i/></div></div><div className="live-caption"><strong>Sagara Check Post</strong><Badge tone="green">Camera online</Badge></div></article><article className="panel live-stats"><div className="panel-head"><div><h2>Check Post Activity</h2><span>Current synthetic counts</span></div></div><div className="live-stat"><i/><strong>Sagara</strong><span>24 vehicles</span></div><div className="live-stat"><i/><strong>Narsipura</strong><span>18 vehicles</span></div><div className="live-stat"><i/><strong>Shivamogga</strong><span>23 vehicles</span></div><div className="live-stat"><i/><strong>Nidaghatta</strong><span>15 vehicles</span></div></article></section>
-  </>;
-}
-
 function AlertsNotifications({roleCodes}:{roleCodes:string[]}) {
   const [priority,setPriority]=useState('All');
   const [read,setRead]=useState<string[]>([]);
@@ -853,31 +866,6 @@ function Administration() {
   </>;
 }
 
-type APIReachability =
-  | { state:'unconfigured' }
-  | { state:'checking' }
-  | { state:'unreachable'; error?:string }
-  | { state:'reachable'; health:APIHealth };
-
-function fastAPIStatusMessage(reachability:APIReachability) {
-  if(reachability.state==='unconfigured')return 'FastAPI URL is not configured. Set VITE_AI_SERVICE_URL in the web local environment and restart Vite.';
-  if(reachability.state==='checking')return 'FastAPI URL configured; checking /health from this browser…';
-  if(reachability.state==='unreachable')return reachability.error??'FastAPI URL configured, but the service is not reachable.';
-  if(!reachability.health.configuration.supabase)return 'FastAPI URL configured and reachable, but backend Supabase settings are missing; authenticated data routes will fail closed until configured.';
-  return 'FastAPI URL configured and reachable. Authenticated data requests remain subject to Supabase role checks and RLS.';
-}
-
-function DataConnectionNotice({error,reachability,onRetry}:{error:string|null;reachability:APIReachability;onRetry:()=>void}) {
-  const firebaseStatus=firebaseApp?'Firebase configured · app only; no Firebase services started.':'Firebase not configured.';
-  const apiStatus=fastAPIStatusMessage(reachability);
-  const failed=Boolean(error)||reachability.state==='unreachable'||reachability.state==='unconfigured'
-    ||(reachability.state==='reachable'&&!reachability.health.configuration.supabase);
-  return <div className={`data-connection ${failed?'error':'success'}`} role={failed?'alert':'status'}>
-    {error&&<span>{error} </span>}{apiStatus} {firebaseStatus}
-    {reachability.state!=='checking'&&<button className="btn ghost" type="button" onClick={onRetry}>Check FastAPI</button>}
-  </div>;
-}
-
 interface SignedInIdentity {
   email:string;
   displayName:string;
@@ -886,42 +874,25 @@ interface SignedInIdentity {
 }
 
 function App() {
+  const [demoOpen,setDemoOpen]=useState(false);
   const [identity,setIdentity]=useState<SignedInIdentity|null>(null);
   const [loginError,setLoginError]=useState<string|null>(null);
   const [loginLoading,setLoginLoading]=useState(false);
   const [connectionError,setConnectionError]=useState<string|null>(null);
-  const [apiReachability,setAPIReachability]=useState<APIReachability>(
-    clientEnv.aiServiceUrl?{state:'checking'}:{state:'unconfigured'},
-  );
-  const [healthCheckGeneration,setHealthCheckGeneration]=useState(0);
   const [signingOut,setSigningOut]=useState(false);
   const [active,setActive]=useState<Screen>('Dashboard');
+  const contentRef=useRef<HTMLElement>(null);
+  const pageIndex=screens.indexOf(active);
+  const goToPage=(index:number)=>{
+    const page=screens[index];
+    if(!page||page==='Login / Sign In')return;
+    setActive(page);setMenuOpen(false);setProfileOpen(false);setNotificationsOpen(false);
+    contentRef.current?.scrollIntoView({block:'start',behavior:'smooth'});
+  };
   const [menuOpen,setMenuOpen]=useState(false);
   const [profileOpen,setProfileOpen]=useState(false);
   const [notificationsOpen,setNotificationsOpen]=useState(false);
   const [operationalData]=useState<OperationalData>(()=>demoOperationalData());
-
-  useEffect(()=>{
-    let cancelled=false;
-    let timer:number|undefined;
-    const check=async()=>{
-      if(!clientEnv.aiServiceUrl){
-        setAPIReachability({state:'unconfigured'});
-        return;
-      }
-      setAPIReachability({state:'checking'});
-      try{
-        const health=await checkAPIHealth();
-        if(!cancelled)setAPIReachability({state:'reachable',health});
-      }catch(reason){
-        if(!cancelled)setAPIReachability({state:'unreachable',error:errorMessage(reason,'FastAPI health check failed.')});
-      }finally{
-        if(!cancelled)timer=window.setTimeout(()=>void check(),15000);
-      }
-    };
-    void check();
-    return ()=>{cancelled=true;if(timer!==undefined)window.clearTimeout(timer);};
-  },[healthCheckGeneration]);
 
   const handleLogin=async(email:string,password:string)=>{
     if(!supabase){
@@ -992,31 +963,31 @@ function App() {
     }
   };
 
-  if(!identity)return <Login onLogin={handleLogin} error={loginError} loading={loginLoading} configured={isSupabaseConfigured} apiReachability={apiReachability} onRetryAPI={()=>setHealthCheckGeneration(value=>value+1)}/>;
+  if(demoOpen)return <DemoSimulator onClose={()=>setDemoOpen(false)}/>;
+  if(!identity)return <Login onDemo={()=>setDemoOpen(true)} onLogin={handleLogin} error={loginError} loading={loginLoading} configured={isSupabaseConfigured}/>;
   const render=()=>{
     switch(active){
-      case 'Dashboard':return <Dashboard checkposts={operationalData.checkposts}/>;
-      case 'GIS Map Dashboard':return <GisMap checkposts={operationalData.checkposts}/>;
-      case 'Check Post Management':return <CheckPostManagement/>;
+      case 'Dashboard':return <Dashboard checkposts={operationalData.checkposts} onMonitoring={()=>setActive('Live Monitoring')} onNavigate={setActive}/>;
+      case 'GIS Map Dashboard':return <GisDashboard/>;
+      case 'Check Post Management':return <CheckPostManagement canManage={identity.roleCodes.includes('admin')}/>;
       case 'Vehicle Inspection':return <VehicleInspection roleCodes={identity.roleCodes}/>;
-      case 'Driver & Passenger Details':return <DriverPassengerDetails/>;
-      case 'Document Verification':return <DocumentVerification/>;
-      case 'Cash & Goods Inspection':return <CashGoods/>;
+      case 'Driver & Passenger Details':return <PeopleDirectory/>;
+      case 'Cash & Goods Inspection':return <CashGoodsModule onNewInspection={()=>setActive('Vehicle Inspection')}/>;
       case 'Evidence Capture':return <EvidenceCapture/>;
-      case 'Evidence Repository':return <EvidenceRepository/>;
+      case 'Photo Review':return <PhotoReviewScreen onNewInspection={()=>setActive('Vehicle Inspection')}/>;
       case 'Violation Management':return <ViolationManagement/>;
       case 'Incident Management':return <IncidentManagement/>;
       case 'Live Monitoring':return <LiveMonitoring/>;
       case 'Alerts & Notifications':return <AlertsNotifications roleCodes={identity.roleCodes}/>;
       case 'Reports & Analytics':return <ReportsAnalytics/>;
       case 'Administration':return <Administration/>;
-      default:return <Dashboard checkposts={operationalData.checkposts}/>;
+      default:return <Dashboard checkposts={operationalData.checkposts} onMonitoring={()=>setActive('Live Monitoring')} onNavigate={setActive}/>;
     }
   };
-  return <div className="app-frame">
+  return <div className="app-frame"><EmergencyNotice onOpen={()=>setActive('Alerts & Notifications')}/>
     <header className="reference-banner">
       <div className="reference-banner-main">
-        <img className="reference-shield reference-logo" src="/checksetu-logo.png" alt="CheckSetu logo"/>
+        <img className="reference-shield reference-logo" src="/checksetu-logo.png" alt="Karnataka Police emblem"/>
         <div className="reference-brand">
           <strong>Shivamogga District Police</strong>
           <span>Digital Election Check Post &amp; Vehicle Inspection Management System</span>
@@ -1041,7 +1012,18 @@ function App() {
             {profileOpen&&<div className="header-popover profile-popover"><strong>{identity.displayName}</strong><small>{identity.email}</small><button onClick={()=>setActive('Administration')}>Administration</button><button disabled={signingOut} onClick={()=>void handleSignOut()}>Sign out</button></div>}
           </div>
         </header>
-        <main className="content"><DataConnectionNotice error={connectionError} reachability={apiReachability} onRetry={()=>setHealthCheckGeneration(value=>value+1)}/>{render()}</main>
+        <main className="content" ref={contentRef}>
+          {connectionError&&<div className="data-connection error" role="alert">{connectionError}</div>}
+          {render()}
+          <nav aria-label="Page navigation" className="panel form-actions" style={{marginTop:24,justifyContent:'space-between',padding:16}}>
+            <button type="button" className="btn secondary" disabled={pageIndex<=1} onClick={()=>goToPage(pageIndex-1)}>
+              ← Back{pageIndex>1?' · '+screens[pageIndex-1]:''}
+            </button>
+            <button type="button" className="btn primary" disabled={pageIndex>=screens.length-1} onClick={()=>goToPage(pageIndex+1)}>
+              Continue{pageIndex<screens.length-1?' · '+screens[pageIndex+1]:''} →
+            </button>
+          </nav>
+        </main>
       </div>
     </div>
   </div>;

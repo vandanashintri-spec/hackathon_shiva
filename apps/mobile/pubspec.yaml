@@ -7,12 +7,17 @@ environment:
   sdk: ^3.13.4
 
 dependencies:
+  http: ^1.7.0
+  speech_to_text: ^7.0.0
   flutter:
     sdk: flutter
   flutter_secure_storage: ^11.2.0
   geolocator: ^14.2.0
   image_picker: ^1.2.4
   supabase_flutter: ^2.18.6
+  # OCR via server-side Gemini API (no native package needed)
+  # If offline OCR needed: tflite_flutter: ^2.0.0
+  # hydroxon/ocr: ^1.0.0
 
 flutter:
   uses-material-design: true

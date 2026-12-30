@@ -226,7 +226,7 @@ export async function checkAPIHealth(): Promise<APIHealth> {
   return body;
 }
 
-async function requestAPI<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function requestAPI<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!clientEnv.aiServiceUrl) {
     throw new APIRequestError(
       'FastAPI URL is not configured. Set VITE_AI_SERVICE_URL in the web local environment and restart Vite.',
@@ -341,3 +341,92 @@ export const uploadReadinessEvidence = (file:File,inspectionId:string) => {
   const form=new FormData();form.append('file',file);form.append('inspection_id',inspectionId);
   return requestAPI<{id:string;evidence_reference:string;storage_object_path:string}>('/readiness/evidence',{method:'POST',body:form});
 };
+
+export interface InspectionReportFacts {
+  vehicle_category: string;
+  driver_count: number;
+  passenger_count: number;
+  document_statuses: string[];
+  cash_items: number;
+  goods_items: number;
+}
+export const generateInspectionReport = (facts: InspectionReportFacts) =>
+  requestAPI<{text:string;review_required:boolean}>('/inspection-reports/draft',
+    {method:'POST',body:JSON.stringify(facts)});
+
+export interface InspectionDraftRecord {
+  id:string; payload:Record<string,unknown>; version:number; status:'draft'|'completed';
+  created_at:string; updated_at:string;
+}
+export const listInspectionDrafts=()=>requestAPI<InspectionDraftRecord[]>('/inspection-drafts');
+export const createInspectionDraft=(body:{payload:Record<string,unknown>})=>
+  requestAPI<InspectionDraftRecord>('/inspection-drafts',{method:'POST',body:JSON.stringify(body)});
+export const updateInspectionDraft=(id:string,body:{payload:Record<string,unknown>;version:number;status:'draft'|'completed'})=>
+  requestAPI<InspectionDraftRecord>('/inspection-drafts/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(body)});
+export const deleteInspectionDraft=(id:string)=>
+  requestAPI<{deleted:boolean}>('/inspection-drafts/'+encodeURIComponent(id),{method:'DELETE'});
+
+export const savePhotoReview=(body:{inspection_id:string;evidence_id:string;outcome:'suspicious'|'not_detected';remarks:string})=>
+  requestAPI<{id:string;outcome:string;created_at:string}>('/photo-reviews',{method:'POST',body:JSON.stringify(body)});
+export interface DemoRegistryVehicle {
+  registration:string;owner:string;type:string;model:string;driver_name?:string|null;
+  registration_status:string;insurance_status:string;fitness_status:string;
+}
+export const lookupDemoVehicle=(suffix:string,registration:string)=>
+  requestAPI<{vehicle:DemoRegistryVehicle}>(
+    '/demo/vehicle-lookup?'+new URLSearchParams({suffix,registration}).toString()).then(r=>r.vehicle);
+
+export interface PhotoReviewRecord {
+  id:string; evidence_id:string; outcome:'suspicious'|'not_detected'; remarks:string; created_at:string;
+}
+export const listPhotoReviews=(inspectionId:string)=>
+  requestAPI<PhotoReviewRecord[]>('/photo-reviews?'+new URLSearchParams({inspection_id:inspectionId}).toString());
+export async function loadPhotoReviewImage(id:string):Promise<Blob> {
+  if(!supabase||!clientEnv.aiServiceUrl)throw new APIRequestError('API is not configured.');
+  const {data,error}=await supabase.auth.getSession();
+  if(error||!data.session)throw new APIRequestError('Sign in again to load report photos.');
+  const response=await fetch(clientEnv.aiServiceUrl.replace(/\/+$/,'')+'/api/v1/photo-reviews/'+encodeURIComponent(id)+'/image',
+    {headers:{Authorization:'Bearer '+data.session.access_token}});
+  if(!response.ok)throw new APIRequestError('Could not load a report photo (HTTP '+response.status+').');
+  return response.blob();
+}
+
+export interface GeneratedReport {
+  id:string; inspection_id:string|null; registration:string; text:string; source:string; updated_at:string;
+}
+export const listGeneratedReports=()=>requestAPI<GeneratedReport[]>('/generated-reports');
+export const saveGeneratedReport=(body:{report_id?:string;inspection_id?:string;registration:string;text:string;source:string})=>
+  requestAPI<{id:string;updated_at:string}>('/generated-reports',{method:'POST',body:JSON.stringify(body)});
+
+export interface InspectionSummary {total:number;under_review:number;referred:number;completed:number;draft:number;submitted:number}
+export const getInspectionSummary=()=>requestAPI<InspectionSummary>('/inspections/summary');
+
+export interface PoliceStationOption {id:string;name:string;district:string}
+export const getPoliceStations=()=>requestAPI<PoliceStationOption[]>('/checkposts/stations');
+export const createCheckpost=(body:{code:string;name:string;police_station_id:string;latitude:number;longitude:number})=>
+  requestAPI<{id:string}>('/checkposts',{method:'POST',body:JSON.stringify(body)});
+export const removeCheckpost=(id:string)=>requestAPI<{removed:boolean}>('/checkposts/'+encodeURIComponent(id),{method:'DELETE'});
+
+export interface VehicleHistory {
+  registration_number:string; vehicle_make:string|null; vehicle_model:string|null;
+  vehicle_category:string|null; total_inspections:number;
+  records:{inspection_id:string;reference_number:string;status:string;checkpost_name:string}[];
+}
+export const scanPlate=(file:File)=>{
+  const form=new FormData();form.append('file',file);
+  return requestAPI<{detected_plate_text:string;plate_confidence:number;processing_status:string}>('/anpr/detect',{method:'POST',body:form});
+};
+export const lookupInspectionHistory=(registration:string)=>
+  requestAPI<VehicleHistory>('/inspections/history/by-registration',{
+    method:'POST',body:JSON.stringify({registration_number:registration})
+  });
+
+export async function loadEvidenceContent(id:string):Promise<Blob>{
+  if(!supabase||!clientEnv.aiServiceUrl)throw new APIRequestError('API is not configured.');
+  const {data,error}=await supabase.auth.getSession();
+  if(error||!data.session)throw new APIRequestError('Sign in again to view evidence.');
+  const response=await fetch(clientEnv.aiServiceUrl.replace(/\/+$/,'')+'/api/v1/evidence-repository/'+encodeURIComponent(id)+'/content',
+    {headers:{Authorization:'Bearer '+data.session.access_token}});
+  if(!response.ok)throw new APIRequestError('Evidence preview could not be loaded.');
+  return response.blob();
+}

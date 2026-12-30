@@ -97,3 +97,75 @@ left join lateral (
 where ps.code like 'PS-SYN-%'
 on conflict (polling_station_id, profile_id) do update
 set is_active = true, valid_until = null;
+
+-- Town-based demonstration check posts only. Coordinates are approximate town
+-- centres, and these are not verified operational police check posts.
+insert into public.checkposts
+  (police_station_id,code,name,location,road_or_route_reference,is_active)
+select '10000000-0000-4000-8000-000000000001'::uuid, v.code, v.name,
+       extensions.ST_SetSRID(extensions.ST_MakePoint(v.lng,v.lat),4326)::geography,
+       'Demo town-centre location', true
+from (values
+  ('CP-DEMO-SAGAR','Sagar — Demo Check Post',75.0299,14.1701),
+  ('CP-DEMO-BHADRAVATI','Bhadravati — Demo Check Post',75.7080,13.8498),
+  ('CP-DEMO-THIRTHAHALLI','Thirthahalli — Demo Check Post',75.2458,13.6908),
+  ('CP-DEMO-SHIKARIPURA','Shikaripura — Demo Check Post',75.3510,14.2720),
+  ('CP-DEMO-HOSANAGARA','Hosanagara — Demo Check Post',75.0444,13.9125)
+) as v(code,name,lng,lat)
+on conflict (code) do nothing;
+
+-- Two fictional inspections for local demonstrations. Requires an existing
+-- synthetic profile in the synthetic district. No real personal details.
+do $$
+declare
+  officer uuid;
+  cp uuid;
+  vehicle uuid;
+  inspection uuid;
+  n integer;
+begin
+  select id into officer from public.profiles
+    where district='Synthetic Shivamogga District' and is_active
+    order by created_at limit 1;
+  if officer is null then
+    raise notice 'Demo inspections skipped: no synthetic profile exists.';
+    return;
+  end if;
+  for n in 1..2 loop
+    select id into cp from public.checkposts
+      where code=case when n=1 then 'CP-SYN-101' else 'CP-DEMO-SAGAR' end;
+    if cp is null then continue; end if;
+    insert into public.vehicles(registration_number,vehicle_category,make,model,model_year,color)
+      values ('DEMO-VEHICLE-0'||n,'Car','Demo Motors','Sample Model',2024,'White')
+      on conflict (registration_number) do nothing;
+    select id into vehicle from public.vehicles where registration_number='DEMO-VEHICLE-0'||n;
+    insert into public.inspections(reference_number,client_record_id,checkpost_id,vehicle_id,officer_id,
+      status,inspection_started_at,observations)
+      values ('INS-DEMO-EXAMPLE-0'||n,
+       ('30000000-0000-4000-8000-00000000000'||n)::uuid,cp,vehicle,officer,
+       case when n=1 then 'completed' else 'under_review' end,now(),
+       'Fictional demonstration record.')
+      on conflict (reference_number) do nothing;
+    select id into inspection from public.inspections where reference_number='INS-DEMO-EXAMPLE-0'||n;
+    insert into public.inspection_persons(inspection_id,person_type,display_name,remarks)
+      select inspection,'driver','Demo Driver 0'||n,'Fictional sample'
+      where not exists(select 1 from public.inspection_persons where inspection_id=inspection);
+    insert into public.document_checks(inspection_id,subject_type,document_type,check_status,checked_by,remarks)
+      select inspection,'vehicle','Demo registration certificate','present',officer,'Sample only'
+      where not exists(select 1 from public.document_checks where inspection_id=inspection);
+    insert into public.goods_findings(inspection_id,description,quantity,unit,recorded_by)
+      select inspection,'Demo packaged goods',n,'cartons',officer
+      where not exists(select 1 from public.goods_findings where inspection_id=inspection);
+  end loop;
+end $$;
+
+-- Additional fictional records linked only to the demonstration inspections.
+insert into public.cash_findings(inspection_id,currency_code,estimated_amount,recorded_by,notes)
+select id,'INR',1200,officer_id,'Fictional sample'
+from public.inspections i where reference_number='INS-DEMO-EXAMPLE-01'
+and not exists(select 1 from public.cash_findings c where c.inspection_id=i.id);
+insert into public.incidents(reference_number,inspection_id,checkpost_id,reported_by,incident_type,status,summary,occurred_at)
+select 'INC-DEMO-EXAMPLE-01',id,checkpost_id,officer_id,'Demo document review','reported',
+       'Fictional example for supervisor review.',now()
+from public.inspections where reference_number='INS-DEMO-EXAMPLE-02'
+on conflict (reference_number) do nothing;
